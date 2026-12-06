@@ -1,6 +1,6 @@
 [package]
 name = "genkai"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Token usage, API-equivalent costs and subscription limits for AI coding agents, in your terminal or a desktop panel"
 readme = "README.md"
