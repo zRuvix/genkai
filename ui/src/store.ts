@@ -7,7 +7,7 @@ declare global {
   interface Window {
     __GENKAI_DATA__?: DashboardData | null;
     ipc?: { postMessage(message: string): void };
-    genkai?: { load(data: DashboardData): void; error(message: string): void; frame?(f: { maximized: boolean }): void };
+    genkai?: { load(data: DashboardData): void; error(message: string): void; frame?(f: { maximized: boolean }): void; exported(result: ExportResult): void };
     __GENKAI_HOST__?: HostInfo;
   }
 }
@@ -51,9 +51,22 @@ export interface HostState {
   loads: number;
   settings: Settings;
   maximized: boolean;
+  exporting: boolean;
+  exportResult: ExportResult | null;
 }
 
-let state: HostState = { data: window.__GENKAI_DATA__ ?? null, error: null, loading: !window.__GENKAI_DATA__, loads: 0, settings: initialSettings(), maximized: false };
+export type ExportResult = { path: string } | { error: string };
+
+let state: HostState = {
+  data: window.__GENKAI_DATA__ ?? null,
+  error: null,
+  loading: !window.__GENKAI_DATA__,
+  loads: 0,
+  settings: initialSettings(),
+  maximized: false,
+  exporting: false,
+  exportResult: null,
+};
 applySettings(state.settings);
 const listeners = new Set<() => void>();
 const set = (patch: Partial<HostState>) => {
@@ -65,6 +78,7 @@ window.genkai = {
   load: (data) => set({ data, error: null, loading: false, loads: state.loads + 1 }),
   error: (message) => set({ error: message, loading: false }),
   frame: (f) => set({ maximized: f.maximized }),
+  exported: (result) => set({ exporting: false, exportResult: result }),
 };
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -85,6 +99,16 @@ export function windowCommand(command: "drag" | "minimize" | "maximize" | "close
 }
 
 export const canRefresh = () => !!window.ipc;
+
+export function saveExport(json: string) {
+  if (!window.ipc || state.exporting) return;
+  set({ exporting: true, exportResult: null });
+  try {
+    window.ipc.postMessage(`export:${json}`);
+  } catch (error) {
+    set({ exporting: false, exportResult: { error: String(error) } });
+  }
+}
 
 export function requestData(kind: "ready" | "refresh") {
   if (!window.ipc) {

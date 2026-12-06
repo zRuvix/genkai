@@ -29,6 +29,19 @@ impl Provider {
         Provider::Cursor,
     ];
 
+    pub fn id(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::Codex => "codex",
+            Provider::Grok => "grok",
+            Provider::OpenCode => "opencode",
+            Provider::Antigravity => "antigravity",
+            Provider::Pi => "pi",
+            Provider::Muse => "muse",
+            Provider::Cursor => "cursor",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Provider::Claude => "Claude Code",

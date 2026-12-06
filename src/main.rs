@@ -1,6 +1,7 @@
 mod app;
 mod config;
 mod dashboard;
+mod export;
 mod limits;
 mod limits_extra;
 mod model;
@@ -12,7 +13,7 @@ mod scan;
 
 use std::io::IsTerminal;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Local, TimeZone, Utc};
 use clap::{Parser, Subcommand};
 use serde_json::json;
@@ -77,13 +78,25 @@ enum Command {
         #[arg(long)]
         refresh: bool,
     },
+    /// Export cost, tokens, or subscription limits as JSON
+    Export {
+        /// Section to export (defaults to all)
+        #[arg(value_enum)]
+        section: Option<export::Section>,
+        /// Export a comma-separated selection of sections
+        #[arg(long, value_enum, value_delimiter = ',', conflicts_with = "section")]
+        include: Vec<export::Section>,
+        /// Write to a new file instead of standard output
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<std::path::PathBuf>,
+    },
     /// Open the usage panel in a desktop window (needs the `app` feature)
     App {
         /// Instead of opening a window, write a self-contained HTML snapshot to this file
         #[arg(long, value_name = "FILE")]
         html: Option<std::path::PathBuf>,
         /// Days of history to load
-        #[arg(long, default_value_t = 90)]
+        #[arg(long, default_value_t = 90, value_parser = clap::value_parser!(i64).range(0..))]
         days: i64,
     },
     /// Show where genkai reads data, config and price cache
@@ -95,7 +108,7 @@ struct Range {
     label: String,
 }
 
-fn parse_range(raw: &str) -> Result<Range> {
+fn parse_range(raw: &str, now: DateTime<Utc>) -> Result<Range> {
     let s = raw.trim().to_lowercase();
     if s == "all" {
         return Ok(Range {
@@ -104,7 +117,11 @@ fn parse_range(raw: &str) -> Result<Range> {
         });
     }
     if s == "today" {
-        let midnight = Local::now().date_naive().and_hms_opt(0, 0, 0).unwrap();
+        let midnight = now
+            .with_timezone(&Local)
+            .date_naive()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
         let since = Local
             .from_local_datetime(&midnight)
             .earliest()
@@ -120,10 +137,10 @@ fn parse_range(raw: &str) -> Result<Range> {
         bail!("invalid range {raw:?}: use e.g. today, 24h, 7d, 30d, 4w, 3m or all");
     };
     let (duration, word) = match unit {
-        "h" => (Duration::hours(n), "hours"),
-        "d" | "" => (Duration::days(n), "days"),
-        "w" => (Duration::weeks(n), "weeks"),
-        "m" => (Duration::days(30 * n), "months"),
+        "h" => (Duration::try_hours(n), "hours"),
+        "d" | "" => (Duration::try_days(n), "days"),
+        "w" => (Duration::try_weeks(n), "weeks"),
+        "m" => (n.checked_mul(30).and_then(Duration::try_days), "months"),
         _ => bail!("invalid range unit in {raw:?}: use h, d, w or m"),
     };
     let label = if n == 1 {
@@ -131,8 +148,11 @@ fn parse_range(raw: &str) -> Result<Range> {
     } else {
         format!("last {n} {word}")
     };
+    let since = duration
+        .and_then(|d| now.checked_sub_signed(d))
+        .with_context(|| format!("range {raw:?} is outside the supported date range"))?;
     Ok(Range {
-        since: Some(Utc::now() - duration),
+        since: Some(since),
         label,
     })
 }
@@ -161,19 +181,25 @@ fn run() -> Result<()> {
     let providers: Vec<Provider> = if cli.provider.is_empty() {
         Provider::ALL.to_vec()
     } else {
-        cli.provider.clone()
+        let mut seen = std::collections::HashSet::new();
+        cli.provider
+            .into_iter()
+            .filter(|p| seen.insert(*p))
+            .collect()
     };
     let command = cli.command.unwrap_or(Command::Summary);
 
     match command {
-        Command::App { html, days } => match html {
-            Some(path) => {
+        Command::App { html, days } => {
+            dashboard::history_start(Utc::now(), days)?;
+            if let Some(path) = html {
                 app::write_snapshot(&cfg, &providers, cli.offline, days, &path)?;
                 println!("Wrote {}", path.display());
                 Ok(())
+            } else {
+                app::open_window(cfg, providers, cli.offline, days)
             }
-            None => app::open_window(cfg, providers, cli.offline, days),
-        },
+        }
         Command::Paths => {
             print_paths(&cfg);
             Ok(())
@@ -198,15 +224,32 @@ fn run() -> Result<()> {
             let pricer = Pricer::new(pricing::load_table(cli.offline, refresh), &cfg.prices);
             print_prices(&pricer, filter.as_deref(), cli.json)
         }
+        Command::Export {
+            section,
+            mut include,
+            output,
+        } => {
+            if include.is_empty() {
+                include.push(section.unwrap_or(export::Section::All));
+            }
+            export::run(
+                &cfg,
+                &providers,
+                cli.offline,
+                cli.range.as_deref(),
+                &include,
+                output.as_deref(),
+            )
+        }
         Command::Summary | Command::Daily | Command::Models | Command::Sessions { .. } => {
             let default_range = match command {
                 Command::Daily | Command::Models => "30d",
                 _ => "7d",
             };
-            let range = parse_range(cli.range.as_deref().unwrap_or(default_range))?;
+            let range = parse_range(cli.range.as_deref().unwrap_or(default_range), Utc::now())?;
             let scanned = scan::scan(&cfg, &providers, range.since);
             let pricer = Pricer::new(pricing::load_table(cli.offline, false), &cfg.prices);
-            let report = Report::new(&scanned.records, &pricer);
+            let report = Report::new(&scanned.records, Some(&pricer));
 
             if cli.json {
                 let body = match &command {
@@ -216,7 +259,7 @@ fn run() -> Result<()> {
                             "range": range.label,
                             "since": range.since,
                             "total": report.total(),
-                            "providers": report.group_by(|r| format!("{:?}", r.provider).to_lowercase()),
+                            "providers": report.group_by(|r| r.provider.id().to_string()),
                             "models": report.group_by(|r| r.model.clone()),
                             "limits": limits,
                             "unpricedModels": report.unpriced_models(),
@@ -229,9 +272,9 @@ fn run() -> Result<()> {
                     Command::Models => {
                         json!({ "range": range.label, "models": report.group_by(|r| r.model.clone()) })
                     }
-                    Command::Sessions { .. } => json!({
+                    Command::Sessions { limit } => json!({
                         "range": range.label,
-                        "sessions": report.group_by(|r| format!("{:?}:{}", r.provider, r.session_id).to_lowercase()),
+                        "sessions": report.sessions().into_iter().take(*limit).collect::<Vec<_>>(),
                     }),
                     _ => unreachable!(),
                 };
@@ -358,35 +401,31 @@ fn print_paths(cfg: &config::Config) {
 
 fn print_prices(pricer: &Pricer, filter: Option<&str>, as_json: bool) -> Result<()> {
     let filter = filter.map(|f| f.to_lowercase());
-    let mut rows: Vec<(&String, pricing::Rates)> = pricer
-        .table()
-        .entries()
-        .filter(|(k, _)| filter.as_ref().is_none_or(|f| k.contains(f.as_str())))
-        // Hide reseller ("x/model") and cloud-region ("us.anthropic.model") duplicates.
-        .filter(|(k, _)| {
-            let region_prefixed = k
-                .split_once('.')
-                .is_some_and(|(head, _)| head.chars().all(|c| c.is_ascii_alphabetic() || c == '-'));
-            !k.contains('/') && !region_prefixed
+    let mut rows: Vec<_> = pricer
+        .price_list()
+        .filter(|(model, _)| {
+            filter
+                .as_ref()
+                .is_none_or(|f| model.to_lowercase().contains(f))
         })
-        .map(|(k, v)| (k, v.standard()))
+        .map(|(model, rates)| (model, rates.scale(1_000_000.0)))
         .collect();
     rows.sort_by(|a, b| a.0.cmp(b.0));
     if as_json {
         let map: serde_json::Map<String, serde_json::Value> = rows
             .iter()
-            .map(|(k, v)| ((*k).clone(), serde_json::to_value(v).unwrap()))
-            .collect();
+            .map(|(k, v)| Ok((k.to_string(), serde_json::to_value(v)?)))
+            .collect::<serde_json::Result<_>>()?;
         println!(
             "{}",
             serde_json::to_string_pretty(
-                &json!({ "source": pricer.table().source, "models": map })
+                &json!({ "source": pricer.table().source, "unit": "USD per million tokens", "models": map })
             )?
         );
         return Ok(());
     }
     let m = |v: f64| {
-        format!("{:.3}", v * 1_000_000.0)
+        format!("{v:.3}")
             .trim_end_matches('0')
             .trim_end_matches('.')
             .to_string()
@@ -416,7 +455,7 @@ fn print_prices(pricer: &Pricer, filter: Option<&str>, as_json: bool) -> Result<
         .take(if filter.is_some() { 400 } else { 60 })
     {
         t.row(vec![
-            k.clone(),
+            k.to_string(),
             m(v.input),
             m(v.output),
             m(v.cache_read),

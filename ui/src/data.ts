@@ -26,7 +26,7 @@ export interface DashboardData {
   models: string[];
   bucketColumns: string[];
   buckets: number[][];
-  sessionHours: [number, number, number][];
+  sessionMinutes: [number, number, number][];
   limits: ProviderLimits[];
   unpricedModels: string[];
   filesScanned: number;
@@ -51,29 +51,29 @@ export const providerColor = (id: string, index: number) => PROVIDER_COLORS[id] 
 
 export interface Sums {
   cost: number; tokens: number;
-  input: number; cacheRead: number; cacheWrite: number; output: number;
+  input: number; cacheRead: number; cacheWrite: number; output: number; reasoning: number;
   requests: number; unpriced: number; savings: number; premium: number;
 }
-const empty = (): Sums => ({ cost: 0, tokens: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, requests: 0, unpriced: 0, savings: 0, premium: 0 });
+const empty = (): Sums => ({ cost: 0, tokens: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, requests: 0, unpriced: 0, savings: 0, premium: 0 });
 
 export interface Slot { ms: number; label: string; long: string }
-export interface Window { startHour: number; slots: Slot[]; slotOf: (hour: number) => number; hourly: boolean }
+export interface Window { slots: Slot[]; slotOf: (minute: number) => number; hourly: boolean }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const startOfDay = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
-export function windowFor(range: Range): Window {
-  const nowHour = Math.floor(Date.now() / 3_600_000);
+export function windowFor(range: Range, asOf: number): Window {
+  const nowHour = Math.floor(asOf / 3_600_000);
   if (range === "24h") {
     const startHour = nowHour - 23;
     const slots = Array.from({ length: 24 }, (_, i) => {
       const d = new Date((startHour + i) * 3_600_000);
-      return { ms: d.getTime(), label: d.toLocaleTimeString([], { hour: "numeric" }), long: d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) };
+      return { ms: d.getTime(), label: d.toLocaleTimeString([], { hour: "numeric", minute: d.getMinutes() ? "2-digit" : undefined }), long: d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) };
     });
-    return { startHour, slots, slotOf: (h) => h - startHour, hourly: true };
+    return { slots, slotOf: (minute) => Math.floor(minute / 60) - startHour, hourly: true };
   }
   const days = { "7d": 7, "30d": 30, "90d": 90 }[range];
-  const first = new Date(startOfDay(Date.now()));
+  const first = new Date(startOfDay(asOf));
   first.setDate(first.getDate() - (days - 1));
   const firstMs = first.getTime();
   const slots = Array.from({ length: days }, (_, i) => {
@@ -82,9 +82,8 @@ export function windowFor(range: Range): Window {
     return { ms: d.getTime(), label: `${MONTHS[d.getMonth()]} ${d.getDate()}`, long: d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", year: "numeric" }) };
   });
   return {
-    startHour: Math.floor(firstMs / 3_600_000),
     slots,
-    slotOf: (h) => Math.round((startOfDay(h * 3_600_000) - firstMs) / 86_400_000),
+    slotOf: (minute) => Math.round((startOfDay(minute * 60_000) - firstMs) / 86_400_000),
     hourly: false,
   };
 }
@@ -107,8 +106,14 @@ export interface Computed {
 
 export function compute(d: DashboardData, range: Range, provider: string): Computed {
   const C = Object.fromEntries(d.bucketColumns.map((c, i) => [c, i])) as Record<string, number>;
-  const win = windowFor(range);
+  const asOf = Date.parse(d.generatedAt);
+  const win = windowFor(range, asOf);
+  const endMinute = Math.floor(asOf / 60_000);
   const ok = (p: number) => provider === "all" || d.providers[p]?.id === provider;
+  const slotFor = (minute: number) => {
+    const slot = win.slotOf(minute);
+    return minute <= endMinute && slot >= 0 && slot < win.slots.length ? slot : -1;
+  };
 
   const total = empty();
   const byProvider = d.providers.map(empty);
@@ -123,14 +128,13 @@ export function compute(d: DashboardData, range: Range, provider: string): Compu
   const add = (s: Sums, b: number[], cost: number, tok: number) => {
     s.cost += cost; s.tokens += tok;
     s.input += b[C.input]; s.cacheRead += b[C.cacheRead]; s.cacheWrite += b[C.cacheWrite]; s.output += b[C.output];
+    s.reasoning += b[C.reasoning];
     s.requests += b[C.requests]; s.unpriced += b[C.unpriced]; s.savings += b[C.savings]; s.premium += b[C.premium];
   };
 
   for (const b of d.buckets) {
-    const h = b[C.hour], p = b[C.provider];
-    if (h < win.startHour || !ok(p)) continue;
-    const slot = win.slotOf(h);
-    if (slot < 0 || slot >= win.slots.length) continue;
+    const p = b[C.provider], slot = slotFor(b[C.minute]);
+    if (slot < 0 || !ok(p)) continue;
     const types = [b[C.costInput], b[C.costCacheRead], b[C.costCacheWrite], b[C.costOutput], b[C.costOther]];
     const cost = types.reduce((a, v) => a + v, 0);
     const toks = [b[C.input], b[C.cacheRead], b[C.cacheWrite], b[C.output]];
@@ -151,8 +155,8 @@ export function compute(d: DashboardData, range: Range, provider: string): Compu
 
   const sessions = new Set<string>();
   const providerSessions = d.providers.map(() => new Set<number>());
-  for (const [h, p, s] of d.sessionHours) {
-    if (h < win.startHour || !ok(p)) continue;
+  for (const [minute, p, s] of d.sessionMinutes) {
+    if (slotFor(minute) < 0 || !ok(p)) continue;
     sessions.add(`${p}:${s}`);
     providerSessions[p].add(s);
   }

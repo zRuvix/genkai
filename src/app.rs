@@ -25,7 +25,7 @@ pub fn write_snapshot(
     days: i64,
     path: &Path,
 ) -> Result<()> {
-    let data = dashboard::build(cfg, providers, offline, days);
+    let data = dashboard::build(cfg, providers, offline, days)?;
     let html = PAGE.replacen(DATA_SLOT, &script_json(&data)?, 1);
     std::fs::write(path, html).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
@@ -94,6 +94,7 @@ pub fn open_window(cfg: Config, providers: Vec<Provider>, offline: bool, days: i
             let message = request.body().as_str();
             if matches!(message, "drag" | "minimize" | "maximize" | "close")
                 || message.starts_with("settings:")
+                || message.starts_with("export:")
             {
                 let _ = window_proxy.send_event(UserEvent::Window(message.to_string()));
                 return;
@@ -108,8 +109,9 @@ pub fn open_window(cfg: Config, providers: Vec<Provider>, offline: bool, days: i
             let (cfg, providers, proxy, busy) =
                 (cfg.clone(), providers.clone(), proxy.clone(), busy.clone());
             std::thread::spawn(move || {
-                let data = dashboard::build(&cfg, &providers, offline, days);
-                let script = match script_json(&data) {
+                let script = match dashboard::build(&cfg, &providers, offline, days)
+                    .and_then(|data| script_json(&data))
+                {
                     Ok(json) => format!("window.genkai.load({json})"),
                     Err(e) => format!(
                         "window.genkai.error({})",
@@ -155,6 +157,12 @@ pub fn open_window(cfg: Config, providers: Vec<Provider>, offline: bool, days: i
                             }
                             next.save();
                         }
+                    } else if let Some(json) = other.strip_prefix("export:") {
+                        let result = match save_export(json) {
+                            Ok(path) => serde_json::json!({ "path": path.to_string_lossy() }),
+                            Err(err) => serde_json::json!({ "error": format!("{err:#}") }),
+                        };
+                        let _ = webview.evaluate_script(&format!("window.genkai.exported({result})"));
                     }
                 }
             },
@@ -169,6 +177,18 @@ pub fn open_window(cfg: Config, providers: Vec<Provider>, offline: bool, days: i
             _ => {}
         }
     });
+}
+
+#[cfg(feature = "app")]
+fn save_export(json: &str) -> Result<std::path::PathBuf> {
+    let directory = dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+        .context("finding the Downloads folder")?;
+    std::fs::create_dir_all(&directory).context("creating the Downloads folder")?;
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
+    let path = directory.join(format!("genkai-{stamp}.json"));
+    crate::export::write_new(&path, json.as_bytes())?;
+    Ok(path)
 }
 
 /// Panel settings, saved next to the config so they survive restarts.

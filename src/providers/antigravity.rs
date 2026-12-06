@@ -46,13 +46,12 @@ pub fn files(dir: &Path, since: Option<DateTime<Utc>>) -> Vec<PathBuf> {
         .filter(|p| match since {
             None => true,
             Some(since) => {
-                let since: std::time::SystemTime = since.into();
                 let mut wal = p.clone().into_os_string();
                 wal.push("-wal");
                 [modified(p), modified(Path::new(&wal))]
                     .into_iter()
                     .flatten()
-                    .any(|m| m >= since)
+                    .any(|m| super::modified_since(m, since))
             }
         })
         .collect()

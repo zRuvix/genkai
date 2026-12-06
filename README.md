@@ -97,6 +97,7 @@ genkai models            # cost and share per model
 genkai sessions -n 20    # recent sessions with project, model and cache hit rate
 genkai limits            # subscription windows and reset times
 genkai prices claude     # prices in use, USD per 1M tokens
+genkai export cost       # export costs as JSON
 genkai paths             # where genkai reads data, config and price cache
 genkai app               # open the desktop panel
 ```
@@ -109,6 +110,7 @@ genkai app               # open the desktop panel
 | `sessions [-n N]` | Most recent sessions | 7d |
 | `limits` | 5-hour / weekly / monthly windows | now |
 | `prices [FILTER] [--refresh]` | The price table in use | |
+| `export [all\|cost\|tokens\|limits]` | JSON with the requested sections | 7d for usage |
 | `app [--html FILE] [--days N]` | Desktop panel, or a self-contained HTML snapshot | 90 days loaded |
 | `paths` | Data folders, config file, price cache | |
 
@@ -122,6 +124,18 @@ Global flags work with every command:
 | `--offline` | No network: cached prices only, live limit checks skipped |
 | `--no-color` | Plain output (`NO_COLOR` is honored too) |
 
+### JSON export
+
+```sh
+genkai export all --offline
+genkai export tokens -r 30d -p codex
+genkai export --include cost,limits --output usage.json
+```
+
+Export writes to standard output by default. `--output` creates a new file and fails if that path already exists. Cost and token sections include totals and breakdowns by provider, model and time. Limits reflect the latest available subscription windows for the selected providers and are independent of the usage range.
+
+The `prices --json` command reports USD per million tokens, including configured price overrides.
+
 ## Desktop panel
 
 <p align="center">
@@ -134,13 +148,14 @@ Global flags work with every command:
 - **Three views:**
   - **Cost** and **Tokens:** a daily chart, totals, cost by type and by speed, and a per-model or per-day breakdown.
   - **Limits:** a ring per window with reset countdowns.
+- **JSON export.** Use **Export JSON** in the toolbar to download all sections, the current view, or a custom selection. Usage exports use the selected range and provider. The desktop app saves the JSON file in Downloads.
 - **Glass theme:**
   - The window blurs whatever is behind it, using the Windows acrylic backdrop or macOS vibrancy.
   - Settings let you adjust the **Tint** and turn **Grain** on or off, or switch to **Solid**.
   - Settings are saved to `app.json` next to the config file.
 - **Keys:** `C` / `T` / `L` switch views, `1`–`4` pick the range, `R` refreshes.
 
-Without the `app` feature, `genkai app --html usage.html` writes the same panel as a single HTML file you can open in any browser.
+Without the `app` feature, `genkai app --html usage.html` writes the same panel as a single HTML file you can open in a browser. Its usage ranges stay anchored to the time it was generated, and **Export JSON** downloads from that snapshot.
 
 ## How it works
 
@@ -231,7 +246,7 @@ src/
   limits_extra.rs    Cursor, Antigravity and OpenCode Go limits
   report.rs          CLI tables and aggregation
   render.rs          terminal colors, tables, bars
-  dashboard.rs       hourly buckets for the panel
+  dashboard.rs       minute buckets for the panel
   app.rs             desktop window (tao + wry), glass backdrop, IPC
   app/index.html     built panel UI (generated from ui/)
 ui/src/              React panel: App, data model, components

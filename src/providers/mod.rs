@@ -11,12 +11,11 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 /// Files under `dir` with one of `exts`, skipping any last written before `since`
 /// (such a file cannot hold records inside the window).
 pub fn walk_files(dir: &Path, since: Option<DateTime<Utc>>, exts: &[&str]) -> Vec<PathBuf> {
-    let since: Option<SystemTime> = since.map(Into::into);
     walkdir::WalkDir::new(dir)
         .follow_links(true)
         .into_iter()
@@ -33,11 +32,20 @@ pub fn walk_files(dir: &Path, since: Option<DateTime<Utc>>, exts: &[&str]) -> Ve
                 .metadata()
                 .ok()
                 .and_then(|m| m.modified().ok())
-                .is_some_and(|m| m >= since),
+                .is_some_and(|m| modified_since(m, since)),
             None => true,
         })
         .map(|e| e.into_path())
         .collect()
+}
+
+fn modified_since(modified: SystemTime, since: DateTime<Utc>) -> bool {
+    // A valid Chrono date can predate the platform's earliest SystemTime.
+    let cutoff = since - DateTime::UNIX_EPOCH;
+    match modified.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(age) => TimeDelta::from_std(age).map_or(true, |delta| delta >= cutoff),
+        Err(err) => TimeDelta::from_std(err.duration()).is_ok_and(|delta| -delta >= cutoff),
+    }
 }
 
 /// Calls `f` for each line of a JSONL file that contains one of `markers`.

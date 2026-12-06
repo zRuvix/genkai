@@ -116,6 +116,34 @@ a[href], button:not(:disabled), [role="button"], [role="tab"], [role="menuitem"]
 .icon-btn:active:not(:disabled) { transform: scale(.94); }
 .icon-btn[data-phase="done"] { color: var(--good); }
 
+/* ---------------- JSON export ---------------- */
+.export-dialog {
+  width: min(340px, calc(100% - 32px)); padding: 16px;
+  border: 1px solid rgb(255 255 255 / .09); border-radius: var(--r-lg); color: var(--ink);
+  background: var(--surface); box-shadow: var(--shadow-deep), var(--lit);
+}
+.topbar:has(.export-dialog[open]) + .shell { filter: brightness(.72) blur(5px); }
+.export-dialog::backdrop { background: rgb(8 8 7 / .60); }
+:root[data-theme="glass"] .export-dialog { background-color: rgb(22 22 20 / .93); }
+:root[data-theme="glass"][data-grain="on"] .export-dialog::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  border-radius: inherit; background: var(--noise) 0 0 / 160px; opacity: .12;
+}
+.export-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.export-head h2 { margin: 0; font-size: 17px; }
+.export-head .icon-btn { width: 32px; height: 32px; background: var(--surface-2); }
+.export-options { display: grid; gap: 3px; }
+.export-options label {
+  display: flex; align-items: center; gap: 9px; padding: 7px 8px;
+  border-radius: var(--r-sm); cursor: pointer;
+}
+.export-options label:hover { background: var(--surface-2); }
+.export-options input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.export-actions { display: flex; gap: 14px; margin: 8px 0 14px; padding: 0 8px; color: var(--muted); font-size: 13px; }
+.export-actions button:hover { color: var(--ink); }
+.export-download { width: 100%; padding: 8px; border-radius: var(--r-sm); background: var(--accent); color: var(--paper); font-weight: 700; }
+.export-status:not(:empty) { margin-top: 10px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+
 /* ---------------- dropdown ---------------- */
 .dd { position: relative; height: 40px; }
 .dd-trigger {

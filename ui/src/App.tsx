@@ -8,6 +8,7 @@ import { AnimatedNumber } from "./components/AnimatedNumber";
 import { AreaChart } from "./components/AreaChart";
 import { Breakdown } from "./components/Breakdown";
 import { Dropdown } from "./components/Dropdown";
+import { ExportButton } from "./components/ExportButton";
 import { Footer } from "./components/Footer";
 import { Limits } from "./components/Limits";
 import { EASE } from "./components/motion";
@@ -44,7 +45,7 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if ((e.target as HTMLElement).closest("[role=listbox], input, textarea")) return;
+      if ((e.target as HTMLElement).closest("[role=listbox], dialog, input, textarea")) return;
       const k = e.key.toLowerCase();
       const v = ({ c: "cost", t: "tokens", l: "limits" } as Record<string, View>)[k];
       if (v) setView(v);
@@ -74,6 +75,7 @@ export function App() {
         <div className="spacer" />
         <Segmented id="range" label="Range" value={range} onChange={setRange} options={RANGES} disabled={view === "limits"} />
         <Segmented id="view" label="View" value={view} onChange={setView} options={VIEWS} />
+        <ExportButton data={data} range={range} provider={provider} view={view} exporting={host.exporting} result={host.exportResult} />
         <SettingsButton settings={host.settings} onChange={updateSettings} />
         <RefreshButton loading={host.loading} loads={host.loads} hidden={!canRefresh()} onRefresh={() => requestData("refresh")} />
         {hostInfo?.frameless && <WindowControls />}
@@ -104,7 +106,7 @@ export function App() {
 
 /** Empty title-bar space moves the window; controls inside it keep their clicks. */
 function isDragArea(target: EventTarget) {
-  return !(target as HTMLElement).closest("button, [role=listbox], [role=group], [role=dialog], .dd-panel, a, input");
+  return !(target as HTMLElement).closest("button, dialog, [role=listbox], [role=group], [role=dialog], .dd-panel, a, input");
 }
 
 function Usage({ data, range, view, provider }: { data: DashboardData; range: Range; view: View; provider: string }) {

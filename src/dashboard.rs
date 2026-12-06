@@ -1,9 +1,9 @@
-//! Data for the desktop panel: usage pre-aggregated into hourly buckets so the page can
-//! switch ranges (24h / 7d / 30d / 90d), providers and views without rescanning.
+//! Minute buckets let the panel switch ranges locally and group usage across local midnights.
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Duration, Utc};
+use anyhow::{Context, Result};
+use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
 use crate::config::Config;
@@ -30,15 +30,15 @@ pub struct DashboardData {
     /// Column names of each bucket row, so the page does not hard-code positions.
     pub bucket_columns: &'static [&'static str],
     pub buckets: Vec<Vec<f64>>,
-    /// `[hour, providerIndex, sessionIndex]` for every hour a session was active.
-    pub session_hours: Vec<[u64; 3]>,
+    /// `[minute, providerIndex, sessionIndex]` for every minute a session was active.
+    pub session_minutes: Vec<(i64, usize, usize)>,
     pub limits: Vec<ProviderLimits>,
     pub unpriced_models: Vec<String>,
     pub files_scanned: usize,
 }
 
 const COLUMNS: &[&str] = &[
-    "hour",
+    "minute",
     "provider",
     "model",
     "speed",
@@ -58,8 +58,20 @@ const COLUMNS: &[&str] = &[
     "unpriced",
 ];
 
-pub fn build(cfg: &Config, providers: &[Provider], offline: bool, days: i64) -> DashboardData {
-    let since = Utc::now() - Duration::days(days);
+pub fn history_start(now: DateTime<Utc>, days: i64) -> Result<DateTime<Utc>> {
+    Duration::try_days(days)
+        .and_then(|duration| now.checked_sub_signed(duration))
+        .context("--days is outside the supported date range")
+}
+
+pub fn build(
+    cfg: &Config,
+    providers: &[Provider],
+    offline: bool,
+    days: i64,
+) -> Result<DashboardData> {
+    let now = Utc::now();
+    let since = history_start(now, days)?;
     let scanned = scan::scan(cfg, providers, Some(since));
     let limits = limits::read_all(cfg, providers, offline);
     // Only providers with usage in the window or limits to show appear in the panel.
@@ -78,12 +90,12 @@ pub fn build(cfg: &Config, providers: &[Provider], offline: bool, days: i64) -> 
     let mut models: Vec<String> = Vec::new();
     let mut session_index: HashMap<String, usize> = HashMap::new();
     let mut buckets: HashMap<(i64, usize, usize, usize), Vec<f64>> = HashMap::new();
-    let mut session_hours: HashSet<[u64; 3]> = HashSet::new();
+    let mut session_minutes = HashSet::new();
     let mut unpriced: HashSet<String> = HashSet::new();
 
     for record in &scanned.records {
         let cost = pricer.price(record);
-        let hour = record.timestamp.timestamp().div_euclid(3600);
+        let minute = record.timestamp.timestamp().div_euclid(60);
         let p = providers
             .iter()
             .position(|x| *x == record.provider)
@@ -97,9 +109,9 @@ pub fn build(cfg: &Config, providers: &[Provider], offline: bool, days: i64) -> 
             Speed::Fast => 1,
             Speed::Ultrafast => 2,
         };
-        let row = buckets.entry((hour, p, m, speed)).or_insert_with(|| {
+        let row = buckets.entry((minute, p, m, speed)).or_insert_with(|| {
             let mut v = vec![0.0; COLUMNS.len()];
-            v[0] = hour as f64;
+            v[0] = minute as f64;
             v[1] = p as f64;
             v[2] = m as f64;
             v[3] = speed as f64;
@@ -136,7 +148,7 @@ pub fn build(cfg: &Config, providers: &[Provider], offline: bool, days: i64) -> 
             let key = format!("{:?}:{}", record.provider, record.session_id);
             let next = session_index.len();
             let s = *session_index.entry(key).or_insert(next);
-            session_hours.insert([hour as u64, p as u64, s as u64]);
+            session_minutes.insert((minute, p, s));
         }
     }
 
@@ -145,8 +157,8 @@ pub fn build(cfg: &Config, providers: &[Provider], offline: bool, days: i64) -> 
     let mut unpriced_models: Vec<String> = unpriced.into_iter().collect();
     unpriced_models.sort();
 
-    DashboardData {
-        generated_at: Utc::now(),
+    Ok(DashboardData {
+        generated_at: now,
         days,
         price_source: pricer.table().source.clone(),
         providers: providers
@@ -159,9 +171,9 @@ pub fn build(cfg: &Config, providers: &[Provider], offline: bool, days: i64) -> 
         models,
         bucket_columns: COLUMNS,
         buckets,
-        session_hours: session_hours.into_iter().collect(),
+        session_minutes: session_minutes.into_iter().collect(),
         limits,
         unpriced_models,
         files_scanned: scanned.files_scanned,
-    }
+    })
 }

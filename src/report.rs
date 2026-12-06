@@ -1,6 +1,7 @@
 //! Aggregation and the views printed by each command.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::Serialize;
@@ -115,17 +116,43 @@ pub struct Report<'a> {
 }
 
 impl<'a> Report<'a> {
-    pub fn new(records: &'a [UsageRecord], pricer: &Pricer) -> Report<'a> {
-        let costs = records.iter().map(|r| pricer.price(r)).collect();
+    pub fn new(records: &'a [UsageRecord], pricer: Option<&Pricer>) -> Report<'a> {
+        let costs = match pricer {
+            Some(pricer) => records.iter().map(|r| pricer.price(r)).collect(),
+            None => vec![Cost::unsplit(0.0, CostSource::Unpriced); records.len()],
+        };
         Report { records, costs }
     }
 
     pub fn group_by(&self, key: impl Fn(&UsageRecord) -> String) -> Vec<Group> {
-        let mut map: HashMap<String, Acc> = HashMap::new();
+        self.accumulate_by(key)
+            .into_iter()
+            .map(|(key, acc)| acc.finish(key))
+            .collect()
+    }
+
+    fn accumulate_by<K: Eq + Hash>(&self, key: impl Fn(&UsageRecord) -> K) -> HashMap<K, Acc> {
+        let mut map = HashMap::new();
         for (rec, cost) in self.records.iter().zip(&self.costs) {
             map.entry(key(rec)).or_insert_with(Acc::new).add(rec, cost);
         }
-        map.into_iter().map(|(k, a)| a.finish(k)).collect()
+        map
+    }
+
+    pub fn models_by_provider(&self) -> Vec<(Provider, Group)> {
+        let mut groups: Vec<_> = self
+            .accumulate_by(|r| (r.provider, r.model.clone()))
+            .into_iter()
+            .map(|((provider, model), acc)| (provider, acc.finish(model)))
+            .collect();
+        groups.sort_by(|(p, a), (q, b)| p.cmp(q).then_with(|| a.key.cmp(&b.key)));
+        groups
+    }
+
+    pub fn sessions(&self) -> Vec<Group> {
+        let mut groups = self.group_by(|r| format!("{}:{}", r.provider.id(), r.session_id));
+        groups.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.key.cmp(&b.key)));
+        groups
     }
 
     pub fn total(&self) -> Group {
@@ -151,13 +178,16 @@ impl<'a> Report<'a> {
     }
 
     pub fn daily(&self, since: Option<DateTime<Utc>>) -> Vec<Group> {
+        self.daily_at(since, Local::now().date_naive())
+    }
+
+    pub fn daily_at(&self, since: Option<DateTime<Utc>>, today: NaiveDate) -> Vec<Group> {
         let mut by_day: BTreeMap<NaiveDate, Group> = self
             .group_by(|r| local_day(r.timestamp).to_string())
             .into_iter()
             .filter_map(|g| Some((g.key.parse().ok()?, g)))
             .collect();
         // Fill gaps so the timeline reads continuously.
-        let today = Local::now().date_naive();
         let start = since
             .map(local_day)
             .or_else(|| by_day.keys().next().copied());
@@ -388,8 +418,7 @@ pub fn print_trend(report: &Report, since: Option<DateTime<Utc>>) {
 }
 
 pub fn print_sessions(report: &Report, limit: usize) {
-    let mut groups = report.group_by(|r| format!("{:?}:{}", r.provider, r.session_id));
-    groups.sort_by_key(|g| std::cmp::Reverse(g.last));
+    let groups = report.sessions();
     let mut t = Table::new(&[
         ("LAST ACTIVE", Align::Left),
         ("PROVIDER", Align::Left),

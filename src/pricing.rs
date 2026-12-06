@@ -29,7 +29,7 @@ pub struct Rates {
 }
 
 impl Rates {
-    fn scale(self, k: f64) -> Rates {
+    pub fn scale(self, k: f64) -> Rates {
         Rates {
             input: self.input * k,
             output: self.output * k,
@@ -353,7 +353,7 @@ pub struct Cost {
 }
 
 impl Cost {
-    fn unsplit(usd: f64, source: CostSource) -> Cost {
+    pub(crate) fn unsplit(usd: f64, source: CostSource) -> Cost {
         Cost {
             usd,
             source,
@@ -409,6 +409,19 @@ impl Pricer {
 
     pub fn table(&self) -> &RateTable {
         &self.table
+    }
+
+    pub fn price_list(&self) -> impl Iterator<Item = (&str, Rates)> {
+        self.table
+            .entries()
+            .filter(|(model, _)| {
+                let region_prefixed = model.split_once('.').is_some_and(|(head, _)| {
+                    head.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+                });
+                !model.contains('/') && !region_prefixed && !self.overrides.contains_key(*model)
+            })
+            .chain(self.overrides.iter())
+            .map(|(model, rate)| (model.as_str(), rate.standard()))
     }
 
     pub fn rate_for(&self, model: &str) -> Option<ModelRate> {

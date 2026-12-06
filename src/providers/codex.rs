@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::config::{expand_home, push_unique, Config};
@@ -391,52 +392,48 @@ fn parse_line(record: &Value, state: &mut State, out: &mut Vec<UsageRecord>) {
 
 /// Latest `rate_limits` snapshot Codex logged (it rides along with `token_count` events).
 pub fn latest_rate_limits(cfg: &Config) -> Option<(DateTime<Utc>, Value)> {
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    for home in homes(cfg) {
-        let dir = home.join("sessions");
-        if !dir.is_dir() {
-            continue;
-        }
-        for entry in walkdir::WalkDir::new(&dir).into_iter().flatten() {
-            let p = entry.path();
-            if p.extension().is_some_and(|e| e == "jsonl") {
-                if let Some(modified) = entry.metadata().ok().and_then(|m| m.modified().ok()) {
-                    files.push((modified, p.to_path_buf()));
+    let mut files: Vec<_> = homes(cfg)
+        .into_iter()
+        .flat_map(|home| {
+            walkdir::WalkDir::new(home.join("sessions"))
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+                .map(walkdir::DirEntry::into_path)
+        })
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    files
+        .par_iter()
+        .filter_map(|path| {
+            let mut latest: Option<(DateTime<Utc>, Value)> = None;
+            super::for_each_marked_line(path, &[b"\"rate_limits\""], |line| {
+                let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                    return;
+                };
+                let Some(limits) = v.pointer("/payload/rate_limits").filter(|l| l.is_object())
+                else {
+                    return;
+                };
+                if limits.get("primary").is_none_or(Value::is_null)
+                    && limits.get("secondary").is_none_or(Value::is_null)
+                {
+                    return;
                 }
-            }
-        }
-    }
-    files.sort_by_key(|f| std::cmp::Reverse(f.0));
-
-    for (_, path) in files.into_iter().take(25) {
-        let mut latest: Option<(DateTime<Utc>, Value)> = None;
-        super::for_each_marked_line(&path, &[b"\"rate_limits\""], |line| {
-            let Ok(v) = serde_json::from_slice::<Value>(line) else {
-                return;
-            };
-            let Some(limits) = v.pointer("/payload/rate_limits").filter(|l| l.is_object()) else {
-                return;
-            };
-            if limits.get("primary").is_none_or(Value::is_null)
-                && limits.get("secondary").is_none_or(Value::is_null)
-            {
-                return;
-            }
-            let id = limits.get("limit_id").and_then(Value::as_str);
-            if id.is_some_and(|id| id != "codex") {
-                return;
-            }
-            if let Some(ts) = parse_timestamp(v.get("timestamp")) {
-                if latest.as_ref().is_none_or(|(t, _)| ts >= *t) {
-                    latest = Some((ts, limits.clone()));
+                let id = limits.get("limit_id").and_then(Value::as_str);
+                if id.is_some_and(|id| id != "codex") {
+                    return;
                 }
-            }
-        });
-        if latest.is_some() {
-            return latest;
-        }
-    }
-    None
+                if let Some(ts) = parse_timestamp(v.get("timestamp")) {
+                    if latest.as_ref().is_none_or(|(t, _)| ts >= *t) {
+                        latest = Some((ts, limits.clone()));
+                    }
+                }
+            });
+            latest
+        })
+        .max_by_key(|(timestamp, _)| *timestamp)
 }
 
 #[cfg(test)]
